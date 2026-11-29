@@ -1,0 +1,68 @@
+//@version=6
+indicator("前瞻平均五周期均线", shorttitle="前瞻5周期均线", overlay=true)
+
+// === 参数设置 ===
+calcTF         = input.timeframe("",   title="计算周期（留空 = 跟随当前图表周期）")
+forwardSteps   = input.int(1,          title="前瞻周期数 (1 = 下一个周期)", minval=1, maxval=5)
+showExtendLine = input.bool(true,      title="在最新K线右侧显示前瞻延伸线与数值")
+
+// === 获取前4个已收盘周期的收盘价 ===
+bool useChartTF = calcTF == ""
+[sec1, sec2, sec3, sec4] = request.security(
+     syminfo.tickerid,
+     useChartTF ? timeframe.period : calcTF,
+     [close[1], close[2], close[3], close[4]],
+     lookahead = barmerge.lookahead_on
+ )
+
+float p1 = useChartTF ? close[1] : sec1
+float p2 = useChartTF ? close[2] : sec2
+float p3 = useChartTF ? close[3] : sec3
+float p4 = useChartTF ? close[4] : sec4
+
+// === 前瞻平均五周期均线 = 假设当前K线收盘价平移到下一个周期 ===
+// 当 forwardSteps = 1 时，等价于: (close + close + p1 + p2 + p3) / 5.0
+float[] pastCloses = array.from(p1, p2, p3, p4)
+
+calcForwardMA(int steps, float curClose, float[] hist) =>
+    float sum = curClose
+    int remain = 4
+    int futureFill = math.min(steps, remain)
+    sum += futureFill * curClose
+    int histCount = remain - futureFill
+    if histCount > 0
+        for i = 0 to histCount - 1
+            sum += array.get(hist, i)
+    sum / 5.0
+
+ma5_fwd = calcForwardMA(forwardSteps, close, pastCloses)
+
+// === 绘图（虚线） ===
+plot(ma5_fwd, title="前瞻平均五周期均线", color=color.aqua, linewidth=2, linestyle=plot.linestyle_dashed)
+
+// === 最新K线右侧的前瞻延伸线与标签 ===
+var line  extLine  = na
+var label extLabel = na
+
+if barstate.islast and showExtendLine and not na(ma5_fwd)
+    line.delete(extLine)
+    label.delete(extLabel)
+
+    extLine := line.new(
+         x1 = bar_index,
+         y1 = ma5_fwd,
+         x2 = bar_index + forwardSteps,
+         y2 = ma5_fwd,
+         color = color.aqua,
+         style = line.style_dashed,
+         width = 2
+     )
+    extLabel := label.new(
+         x = bar_index + forwardSteps,
+         y = ma5_fwd,
+         text = "前瞻5周期(" + str.tostring(forwardSteps) + "): " + str.tostring(ma5_fwd, format.mintick),
+         color = color.new(color.aqua, 15),
+         textcolor = color.black,
+         style = label.style_label_left,
+         size = size.small
+     )
