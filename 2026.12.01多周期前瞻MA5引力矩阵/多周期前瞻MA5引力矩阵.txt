@@ -8,7 +8,10 @@ const string TIER_1 = "监控周期 1"
 const string TIER_2 = "监控周期 2"
 const string TIER_3 = "监控周期 3"
 const string TIER_4 = "监控周期 4"
+const string TIER_5 = "监控周期 5（年线）"
 const string DISPLAY = "显示与主题"
+const int TIER_COUNT = 5
+const int SUMMARY_ROW = TIER_COUNT + 1
 
 int forwardSteps = input.int(1, "前瞻周期数", minval = 1, maxval = 5, group = CORE,
      tooltip = "最多以当前价填充 4 个位置，因此 4 与 5 的前瞻结果相同。")
@@ -34,6 +37,10 @@ bool enabled4 = input.bool(true, "启用", group = TIER_4)
 string tf4 = input.timeframe("3M", "周期", group = TIER_4)
 int weight4 = input.int(4, "权重", minval = 1, group = TIER_4)
 color inputColor4 = input.color(#8245AB, "颜色", group = TIER_4)
+bool enabled5 = input.bool(true, "启用", group = TIER_5)
+string tf5 = input.timeframe("12M", "周期", group = TIER_5)
+int weight5 = input.int(5, "权重", minval = 1, group = TIER_5)
+color inputColor5 = input.color(#AD3A62, "颜色", group = TIER_5)
 
 string themeMode = input.string("浅色模式", "主题", options = ["浅色模式", "深色模式"], group = DISPLAY)
 bool showProjLines = input.bool(true, "显示右侧投影", group = DISPLAY)
@@ -102,6 +109,7 @@ f_tier(bool enabled, string tf) =>
 [ma2, bias2, revert2, rank2, higher2] = f_tier(enabled2, tf2)
 [ma3, bias3, revert3, rank3, higher3] = f_tier(enabled3, tf3)
 [ma4, bias4, revert4, rank4, higher4] = f_tier(enabled4, tf4)
+[ma5, bias5, revert5, rank5, higher5] = f_tier(enabled5, tf5)
 
 f_direction(float biasPct, bool extremeUp, bool extremeDown) =>
     switch
@@ -143,11 +151,13 @@ color lineColor1 = f_lineColor(inputColor1)
 color lineColor2 = f_lineColor(inputColor2)
 color lineColor3 = f_lineColor(inputColor3)
 color lineColor4 = f_lineColor(inputColor4)
+color lineColor5 = f_lineColor(inputColor5)
 
 plot(showHistPlots ? ma1 : na, "周期 1 前瞻MA5", lineColor1, 1, plot.style_stepline)
 plot(showHistPlots ? ma2 : na, "周期 2 前瞻MA5", lineColor2, 2, plot.style_stepline)
 plot(showHistPlots ? ma3 : na, "周期 3 前瞻MA5", lineColor3, 2, plot.style_stepline)
 plot(showHistPlots ? ma4 : na, "周期 4 前瞻MA5", lineColor4, 3, plot.style_stepline)
+plot(showHistPlots ? ma5 : na, "周期 5 前瞻MA5", lineColor5, 3, plot.style_stepline)
 
 // ── 最新 K 线上的投影、矩阵与告警 ──────────────────────────
 f_signed(float value) =>
@@ -175,24 +185,24 @@ string dashboardPosition = switch tablePos
     "左下" => position.bottom_left
     => position.top_right
 
-var table dashboard = showTable ? table.new(dashboardPosition, 6, 6,
+var table dashboard = showTable ? table.new(dashboardPosition, 6, SUMMARY_ROW + 1,
      frame_color = borderColor, frame_width = 1, border_color = borderColor, border_width = 1) : na
 var array<line> projectionLines = array.new<line>()
 var array<label> projectionLabels = array.new<label>()
-var array<bool> enabledTiers = array.from(enabled1, enabled2, enabled3, enabled4)
-var array<string> tierNames = array.from(f_tfTag(tf1), f_tfTag(tf2), f_tfTag(tf3), f_tfTag(tf4))
-var array<int> weights = array.from(weight1, weight2, weight3, weight4)
-var array<color> lineColors = array.from(lineColor1, lineColor2, lineColor3, lineColor4)
-var array<int> lengths = array.from(6, 14, 22, 30)
-var array<int> widths = array.from(1, 2, 2, 3)
-var array<string> styles = array.from(line.style_dashed, line.style_dashed, line.style_dotted, line.style_solid)
+var array<bool> enabledTiers = array.from(enabled1, enabled2, enabled3, enabled4, enabled5)
+var array<string> tierNames = array.from(f_tfTag(tf1), f_tfTag(tf2), f_tfTag(tf3), f_tfTag(tf4), f_tfTag(tf5))
+var array<int> weights = array.from(weight1, weight2, weight3, weight4, weight5)
+var array<color> lineColors = array.from(lineColor1, lineColor2, lineColor3, lineColor4, lineColor5)
+var array<int> lengths = array.from(6, 14, 22, 30, 38)
+var array<int> widths = array.from(1, 2, 2, 3, 3)
+var array<string> styles = array.from(line.style_dashed, line.style_dashed, line.style_dotted, line.style_solid, line.style_solid)
 var array<string> headings = array.from("周期", "前瞻MA5", "乖离率", "回归空间", "历史分位", "引力状态")
 
 bool alertUp = false
 bool alertDown = false
 
 if barstate.isfirst and showTable
-    table.merge_cells(dashboard, 0, 5, 5, 5)
+    table.merge_cells(dashboard, 0, SUMMARY_ROW, 5, SUMMARY_ROW)
 
 if barstate.islast
     while projectionLines.size() > 0
@@ -204,11 +214,11 @@ if barstate.islast
         for [col, heading] in headings
             f_cell(dashboard, col, 0, heading, headerBg)
 
-    array<float> mas = array.from(ma1, ma2, ma3, ma4)
-    array<float> biases = array.from(bias1, bias2, bias3, bias4)
-    array<float> reverts = array.from(revert1, revert2, revert3, revert4)
-    array<float> ranks = array.from(rank1, rank2, rank3, rank4)
-    array<bool> higherTiers = array.from(higher1, higher2, higher3, higher4)
+    array<float> mas = array.from(ma1, ma2, ma3, ma4, ma5)
+    array<float> biases = array.from(bias1, bias2, bias3, bias4, bias5)
+    array<float> reverts = array.from(revert1, revert2, revert3, revert4, revert5)
+    array<float> ranks = array.from(rank1, rank2, rank3, rank4, rank5)
+    array<bool> higherTiers = array.from(higher1, higher2, higher3, higher4, higher5)
 
     int validTiers = 0
     int upCount = 0
@@ -220,8 +230,8 @@ if barstate.islast
     float weightedSum = 0.0
     float totalWeight = 0.0
 
-    for tier = 0 to 3
-        if enabledTiers.get(tier)
+    for [tier, isEnabled] in enabledTiers
+        if isEnabled
             float ma = mas.get(tier)
             float bias = biases.get(tier)
             float revert = reverts.get(tier)
@@ -286,7 +296,7 @@ if barstate.islast
             => "多空分歧 (向上 " + str.tostring(upCount) + "/" + str.tostring(validTiers) +
                  " · 向下 " + str.tostring(downCount) + "/" + str.tostring(validTiers) + ")"
         color summaryBg = upCount > downCount ? upBg : downCount > upCount ? downBg : headerBg
-        f_cell(dashboard, 0, 5, "综合引力共振  |  加权 " + f_signed(weightedScore) + "  |  " + resonance, summaryBg)
+        f_cell(dashboard, 0, SUMMARY_ROW, "综合引力共振  |  加权 " + f_signed(weightedScore) + "  |  " + resonance, summaryBg)
 
 alertcondition(alertUp, title = "多周期极端超跌向上共振", message = "{{ticker}}（{{interval}}）触发多周期极端超跌向上共振")
 alertcondition(alertDown, title = "多周期极端超涨向下共振", message = "{{ticker}}（{{interval}}）触发多周期极端超涨向下共振")
