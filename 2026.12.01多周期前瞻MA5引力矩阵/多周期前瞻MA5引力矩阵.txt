@@ -1,0 +1,292 @@
+//@version=6
+indicator("多周期前瞻MA5引力矩阵", shorttitle = "MA5引力矩阵", overlay = true,
+     max_lines_count = 50, max_labels_count = 50, dynamic_requests = true)
+
+// ── 输入参数 ────────────────────────────────────────────────
+const string CORE = "核心计算参数"
+const string TIER_1 = "监控周期 1"
+const string TIER_2 = "监控周期 2"
+const string TIER_3 = "监控周期 3"
+const string TIER_4 = "监控周期 4"
+const string DISPLAY = "显示与主题"
+
+int forwardSteps = input.int(1, "前瞻周期数", minval = 1, maxval = 5, group = CORE,
+     tooltip = "最多以当前价填充 4 个位置，因此 4 与 5 的前瞻结果相同。")
+int lookbackLen = input.int(60, "历史分位回溯 K 线数", minval = 10, maxval = 250, group = CORE)
+float upperPct = input.float(90.0, "超涨分位阈值 (%)", minval = 50.0, maxval = 99.0, group = CORE)
+float lowerPct = input.float(10.0, "超跌分位阈值 (%)", minval = 1.0, maxval = 50.0, group = CORE)
+int minValidSamples = input.int(12, "最少有效历史样本", minval = 5, maxval = 50, group = CORE,
+     tooltip = "样本不足时分位显示 N/A，方向按当前乖离率判定。最少样本数宜不超过回溯长度。")
+
+bool enabled1 = input.bool(true, "启用", group = TIER_1)
+string tf1 = input.timeframe("D", "周期", group = TIER_1)
+int weight1 = input.int(1, "权重", minval = 1, group = TIER_1)
+color inputColor1 = input.color(#2163AF, "颜色", group = TIER_1)
+bool enabled2 = input.bool(true, "启用", group = TIER_2)
+string tf2 = input.timeframe("W", "周期", group = TIER_2)
+int weight2 = input.int(2, "权重", minval = 1, group = TIER_2)
+color inputColor2 = input.color(#087C68, "颜色", group = TIER_2)
+bool enabled3 = input.bool(true, "启用", group = TIER_3)
+string tf3 = input.timeframe("M", "周期", group = TIER_3)
+int weight3 = input.int(3, "权重", minval = 1, group = TIER_3)
+color inputColor3 = input.color(#A85C14, "颜色", group = TIER_3)
+bool enabled4 = input.bool(true, "启用", group = TIER_4)
+string tf4 = input.timeframe("3M", "周期", group = TIER_4)
+int weight4 = input.int(4, "权重", minval = 1, group = TIER_4)
+color inputColor4 = input.color(#8245AB, "颜色", group = TIER_4)
+
+string themeMode = input.string("浅色模式", "主题", options = ["浅色模式", "深色模式"], group = DISPLAY)
+bool showProjLines = input.bool(true, "显示右侧投影", group = DISPLAY)
+bool showHistPlots = input.bool(false, "显示历史阶梯轨迹", group = DISPLAY)
+bool showTable = input.bool(true, "显示引力矩阵", group = DISPLAY)
+string tablePos = input.string("右上", "仪表盘位置", options = ["右上", "右下", "左上", "左下"], group = DISPLAY)
+
+int chartSeconds = timeframe.in_seconds()
+int futureFill = math.min(forwardSteps, 4)
+int histCount = 4 - futureFill
+
+// ── 前瞻均线与目标周期历史分布 ──────────────────────────────
+// 在目标周期逐根计算标准 MA5 乖离。只在该周期最后一根 K 线传回窗口，
+// 供图表最新一根 K 线上的矩阵与实时告警使用，避免整段历史反复复制数组。
+f_historyWindow(int length) =>
+    float ma5 = ta.sma(close, 5)
+    float histBias = not na(ma5) and ma5 != 0.0 ? (close - ma5) / ma5 * 100.0 : na
+    max_bars_back(histBias, 250)
+    array<float> samples = na
+    if barstate.islast
+        samples := array.new<float>(length)
+        for lag = 1 to length
+            samples.set(lag - 1, histBias[lag])
+    samples
+
+f_percentile(array<float> samples, float biasPct) =>
+    int validCount = 0
+    int leCount = 0
+    if not na(samples) and not na(biasPct)
+        for sample in samples
+            if not na(sample)
+                validCount += 1
+                if sample <= biasPct
+                    leCount += 1
+    validCount >= minValidSamples ? 100.0 * leCount / validCount : na
+
+// request.security 会在各自的目标周期重新求值这个表达式。
+array<float> confirmedHistory = f_historyWindow(lookbackLen)
+
+f_tier(bool enabled, string tf) =>
+    int seconds = timeframe.in_seconds(tf)
+    bool validTf = enabled and seconds >= chartSeconds
+    float fwdMA5 = na
+    float biasPct = na
+    float revertPct = na
+    float pctRank = na
+    if validTf
+        [p1, p2, p3, p4] = request.security(syminfo.tickerid, tf, [close[1], close[2], close[3], close[4]],
+             gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on)
+        // 请求在历史阶段预加载目标周期。样本从 [1] 起算，只含已收盘 K 线。
+        array<float> samples = request.security(syminfo.tickerid, tf, confirmedHistory,
+             gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_on, calc_bars_count = lookbackLen + 5)
+        float histSum = switch histCount
+            3 => p1 + p2 + p3
+            2 => p1 + p2
+            1 => p1
+            => 0.0
+        fwdMA5 := histCount == 0 ? close : ((1 + futureFill) * close + histSum) / 5.0
+        biasPct := not na(fwdMA5) and fwdMA5 != 0.0 ? (close - fwdMA5) / fwdMA5 * 100.0 : na
+        revertPct := not na(fwdMA5) and close != 0.0 ? (fwdMA5 - close) / close * 100.0 : na
+        if barstate.islast
+            pctRank := f_percentile(samples, biasPct)
+    [fwdMA5, biasPct, revertPct, pctRank, seconds > chartSeconds]
+
+[ma1, bias1, revert1, rank1, higher1] = f_tier(enabled1, tf1)
+[ma2, bias2, revert2, rank2, higher2] = f_tier(enabled2, tf2)
+[ma3, bias3, revert3, rank3, higher3] = f_tier(enabled3, tf3)
+[ma4, bias4, revert4, rank4, higher4] = f_tier(enabled4, tf4)
+
+f_direction(float biasPct, bool extremeUp, bool extremeDown) =>
+    switch
+        extremeUp     => 2
+        extremeDown   => -2
+        biasPct < 0.0 => 1
+        biasPct > 0.0 => -1
+        => 0
+
+f_stateText(int score) =>
+    switch score
+        2  => "极度超跌 · 强向上引力"
+        1  => "偏低 · 向上引力"
+        -1 => "偏高 · 向下引力"
+        -2 => "极度超涨 · 强向下引力"
+        => "贴合均线"
+
+// ── 主题和历史轨迹 ──────────────────────────────────────────
+bool darkMode = themeMode == "深色模式"
+color textColor = darkMode ? #F0F3F7 : #252A32
+color headerBg = darkMode ? #2C3745 : #E9EEF3
+color rowBg = darkMode ? #202A36 : #FFFFFF
+color altBg = darkMode ? #263240 : #F5F7FA
+color borderColor = darkMode ? #647587 : #A7B4C2
+color upBg = darkMode ? #164235 : #E0F2E8
+color downBg = darkMode ? #542C34 : #F9E3E6
+
+// 对过亮或过暗的自选线色做适度调整，标签文字另用主题前景色。
+f_lineColor(color chosen) =>
+    float red = color.r(chosen)
+    float green = color.g(chosen)
+    float blue = color.b(chosen)
+    float brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    float mix = darkMode and brightness < 135.0 ? 0.52 : not darkMode and brightness > 145.0 ? 0.40 : 0.0
+    float target = darkMode ? 255.0 : 0.0
+    color.rgb(red + (target - red) * mix, green + (target - green) * mix, blue + (target - blue) * mix)
+
+color lineColor1 = f_lineColor(inputColor1)
+color lineColor2 = f_lineColor(inputColor2)
+color lineColor3 = f_lineColor(inputColor3)
+color lineColor4 = f_lineColor(inputColor4)
+
+plot(showHistPlots ? ma1 : na, "周期 1 前瞻MA5", lineColor1, 1, plot.style_stepline)
+plot(showHistPlots ? ma2 : na, "周期 2 前瞻MA5", lineColor2, 2, plot.style_stepline)
+plot(showHistPlots ? ma3 : na, "周期 3 前瞻MA5", lineColor3, 2, plot.style_stepline)
+plot(showHistPlots ? ma4 : na, "周期 4 前瞻MA5", lineColor4, 3, plot.style_stepline)
+
+// ── 最新 K 线上的投影、矩阵与告警 ──────────────────────────
+f_signed(float value) =>
+    na(value) ? "N/A" : (value > 0.0 ? "+" : "") + str.tostring(value, "0.00")
+
+f_pctText(float value) =>
+    na(value) ? "N/A" : f_signed(value) + "%"
+
+f_tfTag(string tf) =>
+    switch tf
+        "D" => "1D"
+        "W" => "1W"
+        "M" => "1M"
+        => na(str.tonumber(tf)) ? tf : tf + "m"
+
+f_price(float value) =>
+    na(value) ? "N/A" : str.tostring(value, format.mintick)
+
+f_cell(table t, int col, int row, string content, color bg) =>
+    table.cell(t, col, row, content, text_color = textColor, bgcolor = bg, text_size = size.small)
+
+string dashboardPosition = switch tablePos
+    "右下" => position.bottom_right
+    "左上" => position.top_left
+    "左下" => position.bottom_left
+    => position.top_right
+
+var table dashboard = showTable ? table.new(dashboardPosition, 6, 6,
+     frame_color = borderColor, frame_width = 1, border_color = borderColor, border_width = 1) : na
+var array<line> projectionLines = array.new<line>()
+var array<label> projectionLabels = array.new<label>()
+var array<bool> enabledTiers = array.from(enabled1, enabled2, enabled3, enabled4)
+var array<string> tierNames = array.from(f_tfTag(tf1), f_tfTag(tf2), f_tfTag(tf3), f_tfTag(tf4))
+var array<int> weights = array.from(weight1, weight2, weight3, weight4)
+var array<color> lineColors = array.from(lineColor1, lineColor2, lineColor3, lineColor4)
+var array<int> lengths = array.from(6, 14, 22, 30)
+var array<int> widths = array.from(1, 2, 2, 3)
+var array<string> styles = array.from(line.style_dashed, line.style_dashed, line.style_dotted, line.style_solid)
+var array<string> headings = array.from("周期", "前瞻MA5", "乖离率", "回归空间", "历史分位", "引力状态")
+
+bool alertUp = false
+bool alertDown = false
+
+if barstate.isfirst and showTable
+    table.merge_cells(dashboard, 0, 5, 5, 5)
+
+if barstate.islast
+    while projectionLines.size() > 0
+        line.delete(projectionLines.pop())
+    while projectionLabels.size() > 0
+        label.delete(projectionLabels.pop())
+
+    if showTable
+        for [col, heading] in headings
+            f_cell(dashboard, col, 0, heading, headerBg)
+
+    array<float> mas = array.from(ma1, ma2, ma3, ma4)
+    array<float> biases = array.from(bias1, bias2, bias3, bias4)
+    array<float> reverts = array.from(revert1, revert2, revert3, revert4)
+    array<float> ranks = array.from(rank1, rank2, rank3, rank4)
+    array<bool> higherTiers = array.from(higher1, higher2, higher3, higher4)
+
+    int validTiers = 0
+    int upCount = 0
+    int downCount = 0
+    int extremeUpCount = 0
+    int extremeDownCount = 0
+    bool higherExtremeUp = false
+    bool higherExtremeDown = false
+    float weightedSum = 0.0
+    float totalWeight = 0.0
+
+    for tier = 0 to 3
+        if enabledTiers.get(tier)
+            float ma = mas.get(tier)
+            float bias = biases.get(tier)
+            float revert = reverts.get(tier)
+            float rank = ranks.get(tier)
+            string tfText = tierNames.get(tier)
+            bool valid = not na(bias)
+            bool extremeUp = valid and not na(rank) and rank <= lowerPct
+            bool extremeDown = valid and not na(rank) and rank >= upperPct
+            int score = f_direction(bias, extremeUp, extremeDown)
+
+            if valid
+                float weight = weights.get(tier)
+                validTiers += 1
+                totalWeight += weight
+                weightedSum += score * weight
+                // 同向比按乖离正负，综合分则按含有极值判定的方向分。
+                upCount += bias < 0.0 ? 1 : 0
+                downCount += bias > 0.0 ? 1 : 0
+                extremeUpCount += extremeUp ? 1 : 0
+                extremeDownCount += extremeDown ? 1 : 0
+                higherExtremeUp := higherExtremeUp or (higherTiers.get(tier) and extremeUp)
+                higherExtremeDown := higherExtremeDown or (higherTiers.get(tier) and extremeDown)
+
+            if showProjLines and not na(ma)
+                int endpoint = bar_index + lengths.get(tier)
+                color tierColor = lineColors.get(tier)
+                string caption = "[" + tfText + "] 前瞻MA5: " + f_price(ma) + " (" + f_pctText(revert) + ")"
+                projectionLines.push(line.new(bar_index, ma, endpoint, ma,
+                     xloc = xloc.bar_index, color = tierColor, style = styles.get(tier), width = widths.get(tier)))
+                projectionLabels.push(label.new(endpoint, ma, caption,
+                     xloc = xloc.bar_index, yloc = yloc.price, color = rowBg,
+                     style = label.style_label_left, textcolor = textColor, size = size.small))
+
+            if showTable
+                int row = tier + 1
+                color bg = score == 2 ? upBg : score == -2 ? downBg : tier % 2 == 0 ? rowBg : altBg
+                f_cell(dashboard, 0, row, tfText, bg)
+                f_cell(dashboard, 1, row, f_price(ma), bg)
+                f_cell(dashboard, 2, row, f_pctText(bias), bg)
+                f_cell(dashboard, 3, row, f_pctText(revert), bg)
+                f_cell(dashboard, 4, row, na(rank) ? "N/A" : str.tostring(rank, "0.00") + "%", bg)
+                f_cell(dashboard, 5, row, valid ? f_stateText(score) : "N/A", bg)
+        else if showTable
+            table.clear(dashboard, 0, tier + 1, 5, tier + 1)
+
+    bool allUp = validTiers > 0 and upCount == validTiers
+    bool allDown = validTiers > 0 and downCount == validTiers
+    alertUp := extremeUpCount >= 2 or (allUp and higherExtremeUp)
+    alertDown := extremeDownCount >= 2 or (allDown and higherExtremeDown)
+
+    if showTable
+        float weightedScore = totalWeight > 0.0 ? weightedSum / totalWeight : na
+        int alignedCount = math.max(upCount, downCount)
+        string ratio = "(" + str.tostring(alignedCount) + "/" + str.tostring(validTiers) + ")"
+        string resonance = switch
+            validTiers == 0               => "N/A"
+            allUp                         => "强向上共振 " + ratio
+            allDown                       => "强向下共振 " + ratio
+            upCount > downCount           => "偏向上 " + ratio
+            downCount > upCount           => "偏向下 " + ratio
+            upCount == 0 and downCount == 0 => "贴合均线 " + ratio
+            => "多空分歧 (向上 " + str.tostring(upCount) + "/" + str.tostring(validTiers) +
+                 " · 向下 " + str.tostring(downCount) + "/" + str.tostring(validTiers) + ")"
+        color summaryBg = upCount > downCount ? upBg : downCount > upCount ? downBg : headerBg
+        f_cell(dashboard, 0, 5, "综合引力共振  |  加权 " + f_signed(weightedScore) + "  |  " + resonance, summaryBg)
+
+alertcondition(alertUp, title = "多周期极端超跌向上共振", message = "{{ticker}}（{{interval}}）触发多周期极端超跌向上共振")
+alertcondition(alertDown, title = "多周期极端超涨向下共振", message = "{{ticker}}（{{interval}}）触发多周期极端超涨向下共振")
