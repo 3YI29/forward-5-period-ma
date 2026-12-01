@@ -4,18 +4,19 @@ indicator("MA5扣抵拐点与回归方式预判器", shorttitle = "MA5扣抵预�
 
 const string CORE = "核心参数"
 const string DISPLAY = "显示与主题"
-const int SUMMARY_ROW = 5
+const int COMPRESSION_ROW = 5
+const int VERDICT_ROW = 6
 
 string calcTF = input.timeframe("", "计算周期", group = CORE,
      tooltip = "空白跟随当前图表周期。也可选择与图表相同或更高的周期。")
-float compressWarnPct = input.float(40.0, "回归空间压缩预警阈值 (%)", minval = 10.0, maxval = 90.0, group = CORE)
+float compressWarnPct = input.float(40.0, "均线贴近多少就提醒 (%)", minval = 10.0, maxval = 90.0, group = CORE)
 string themeMode = input.string("浅色模式", "主题", options = ["浅色模式", "深色模式"], group = DISPLAY)
 bool showCurrentMA5 = input.bool(false, "显示当前 MA5", group = DISPLAY)
-bool showFwdPath = input.bool(true, "显示前瞻 MA5 阶梯", group = DISPLAY)
+bool showFwdPath = input.bool(true, "显示未来3根的MA5", group = DISPLAY)
 int stepWidth = input.int(4, "前瞻阶梯横向步长", minval = 1, maxval = 10, group = DISPLAY,
      tooltip = "每一步占用的图表 K 线宽度，只改变布局。")
 bool showDeductionMarks = input.bool(true, "显示历史扣抵点和扣1水平线", group = DISPLAY)
-bool showTable = input.bool(true, "显示扣抵推演面板", group = DISPLAY)
+bool showTable = input.bool(true, "显示横盘推演面板", group = DISPLAY)
 string tablePos = input.string("右上", "面板位置", options = ["右上", "右下", "左上", "左下"], group = DISPLAY)
 
 // 同周期使用图表序列。较高周期只读取四个已收盘价格，当前价始终取图表 close。
@@ -67,15 +68,15 @@ bool highCompression = not na(compressPct3) and compressPct3 >= compressWarnPct
 
 f_verdict() =>
     switch
-        not ready          => "历史数据不足"
-        na(compressPct3)   => "回归空间不可计算"
-        close == ma5_0     => "贴合均线"
-        close < ma5_0 and highCompression => "均线快速下压 · 空间被压缩（偏时间换空间）"
-        close < ma5_0 and ded1 < close and ded2 < close => "扣低助涨 · 均线拐头向上（利好空间反抽）"
-        close < ma5_0 => "温和扣抵 · 观察价格主动反抽"
-        highCompression => "均线快速上移 · 回调空间被压缩（横盘可消化）"
-        ded1 > close and ded2 > close => "扣高承压 · 均线拐头向下（警惕空间回撤）"
-        => "温和扣抵 · 观察高位承压"
+        not ready          => "历史K线不够"
+        na(compressPct3)   => "当前算不出均线离现价多远"
+        close == ma5_0     => "价格已贴近均线"
+        close < ma5_0 and highCompression => "均线加速下压：别指望大反弹，容易横盘等均线"
+        close < ma5_0 and ded1 < close and ded2 < close => "均线拐头向上：跌多了更容易直接反抽"
+        close < ma5_0 => "均线缓动：看价格自己反抽力度"
+        highCompression => "均线加速上移：横盘就能消化涨幅，不易深调"
+        ded1 > close and ded2 > close => "均线拐头向下：高位承压，当心直接回调"
+        => "均线缓动：高位正常消化"
 
 // 浅色与深色主题共享布局，预警行单独高亮。
 bool dark = themeMode == "深色模式"
@@ -98,6 +99,14 @@ f_price(float value) =>
 f_pct(float value, bool signed = true) =>
     na(value) ? "N/A" : (signed and value > 0.0 ? "+" : "") + str.tostring(value, "0.00") + "%"
 
+f_gapText(float compression) =>
+    if na(compression)
+        "暂时算不出距离"
+    else if compression < 0.0
+        "均线反而拉开 " + f_pct(math.abs(compression), false)
+    else
+        "均线自己贴近 " + f_pct(compression, false)
+
 f_slope(float delta) =>
     na(delta) ? "N/A" : delta > 0.0 ? "↑" : delta < 0.0 ? "↓" : "→"
 
@@ -107,7 +116,7 @@ string dashboardPosition = switch tablePos
     "左下" => position.bottom_left
     => position.top_right
 
-var table panel = (showTable or not validTF) ? table.new(dashboardPosition, 5, validTF ? SUMMARY_ROW + 1 : 1,
+var table panel = (showTable or not validTF) ? table.new(dashboardPosition, 5, validTF ? 7 : 1,
      frame_color = borderColor, frame_width = 1, border_color = borderColor, border_width = 1) : na
 var array<line> drawingLines = array.new<line>()
 var array<label> drawingLabels = array.new<label>()
@@ -122,14 +131,14 @@ f_stepRow(int row, string stepName, float deduction, float ma, float delta, floa
     f_cell(3, row, row == 1 ? "—" : f_slope(delta), bg)
     f_cell(4, row, f_pct(space), bg)
 
-f_mark(int offset, float deduction, float barOpen, float barHigh, float barLow, string caption) =>
+f_mark(int offset, float deduction, float barOpen, float barHigh, float barLow, string caption, string tooltipText) =>
     float midpoint = (barHigh + barLow) / 2.0
     bool above = deduction >= midpoint or deduction > barOpen
     drawingLabels.push(label.new(bar_index - offset, deduction, caption, xloc = xloc.bar_index,
          yloc = above ? yloc.abovebar : yloc.belowbar,
          style = above ? label.style_label_down : label.style_label_up,
          color = deductionBg, textcolor = textColor, size = size.tiny,
-         tooltip = caption + "收盘价: " + f_price(deduction)))
+         tooltip = tooltipText))
 
 // 每步先横向延伸原值，到目标位置再垂直跳到下一步前瞻值。
 f_stair(int startX, int endX, float previousMA, float nextMA) =>
@@ -143,7 +152,8 @@ if barstate.isfirst
     if not validTF
         table.merge_cells(panel, 0, 0, 4, 0)
     else if showTable
-        table.merge_cells(panel, 0, SUMMARY_ROW, 4, SUMMARY_ROW)
+        table.merge_cells(panel, 0, COMPRESSION_ROW, 4, COMPRESSION_ROW)
+        table.merge_cells(panel, 0, VERDICT_ROW, 4, VERDICT_ROW)
 
 if barstate.islast
     while drawingLines.size() > 0
@@ -152,16 +162,12 @@ if barstate.islast
         label.delete(drawingLabels.pop())
 
     if ready and followsChart and showDeductionMarks
-        f_mark(4, ded1, open[4], high[4], low[4], "扣1")
-        f_mark(3, ded2, open[3], high[3], low[3], "扣2")
-        f_mark(2, ded3, open[2], high[2], low[2], "扣3")
+        f_mark(4, ded1, open[4], high[4], low[4], "扣1",
+             "下根K线将剔除这根收盘价：" + f_price(ded1) + "（高于现价会拉低均线 / 低于现价会拉高均线）")
+        f_mark(3, ded2, open[3], high[3], low[3], "扣2", "2根后将剔除这根收盘价：" + f_price(ded2))
+        f_mark(2, ded3, open[2], high[2], low[2], "扣3", "3根后将剔除这根收盘价：" + f_price(ded3))
         drawingLines.push(line.new(bar_index - 4, ded1, bar_index, ded1, xloc = xloc.bar_index,
              color = color.new(deductionColor, 35), style = line.style_dashed, width = 1))
-        string effect = ded1 > close ? "均线下压" : ded1 < close ? "均线上扬" : "均线走平"
-        drawingLabels.push(label.new(bar_index - 4, ded1, "扣1: " + f_price(ded1) + " (" + effect + ")",
-             xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_right,
-             color = deductionBg, textcolor = textColor, size = size.small,
-             tooltip = "扣抵价高于现价时均线下压，低于现价时均线上扬。"))
 
     if ready and showFwdPath
         int x1 = bar_index + stepWidth
@@ -170,38 +176,40 @@ if barstate.islast
         f_stair(bar_index, x1, ma5_0, fwdMA5_1)
         f_stair(x1, x2, fwdMA5_1, fwdMA5_2)
         f_stair(x2, x3, fwdMA5_2, fwdMA5_3)
-        string info = "T+3 前瞻MA5: " + f_price(fwdMA5_3) + "\n3步压缩: " + f_pct(compressPct3, false)
+        string info = "横盘3根后 MA5: " + f_price(fwdMA5_3) + "\n" + f_gapText(compressPct3)
         drawingLabels.push(label.new(x3 + 1, fwdMA5_3, info, xloc = xloc.bar_index, yloc = yloc.price,
              style = label.style_label_left, color = highCompression ? warningBg : headerBg,
              textcolor = textColor, size = size.small,
-             tooltip = "T+1/T+2/T+3 为计算周期步数。价格始终按图表最新价保持不变进行推演。"))
+             tooltip = "每一步是所选计算周期的一根K线。假设价格一直停在现价，看均线怎么走。"))
 
     if not validTF
         string invalidText = na(targetSeconds) or na(chartSeconds) ? "无效周期：需使用可比较的时间周期" :
              "无效周期：" + effectiveTF + " 低于当前图表周期 " + timeframe.period
         f_cell(0, 0, invalidText, warningBg)
     else if showTable
-        f_cell(0, 0, "推演 " + effectiveTF, headerBg)
-        f_cell(1, 0, "扣抵价", headerBg)
-        f_cell(2, 0, "MA5", headerBg)
-        f_cell(3, 0, "自然斜率", headerBg)
-        f_cell(4, 0, "剩余回归空间", headerBg)
+        f_cell(0, 0, "横盘推演 (" + effectiveTF + ")", headerBg)
+        f_cell(1, 0, "剔除旧价", headerBg)
+        f_cell(2, 0, "预计MA5", headerBg)
+        f_cell(3, 0, "均线走向", headerBg)
+        f_cell(4, 0, "距现价", headerBg)
         f_stepRow(1, "当前", na, ma5_0, na, space0, rowBg)
-        f_stepRow(2, "T+1", ded1, fwdMA5_1, d1, space1, altBg)
-        f_stepRow(3, "T+2", ded2, fwdMA5_2, d2, space2, rowBg)
-        f_stepRow(4, "T+3", ded3, fwdMA5_3, d3, space3, altBg)
-        string padding = "　"
-        string summary = padding + "3周期空间压缩率  " + f_pct(compressPct3, false) + padding +
-             "\n" + padding + f_verdict() + padding
-        table.cell(panel, 0, SUMMARY_ROW, summary, text_color = textColor,
-             bgcolor = highCompression ? warningBg : headerBg, text_size = size.small, text_halign = text.align_left)
+        f_stepRow(2, "1根后", ded1, fwdMA5_1, d1, space1, altBg)
+        f_stepRow(3, "2根后", ded2, fwdMA5_2, d2, space2, rowBg)
+        f_stepRow(4, "3根后", ded3, fwdMA5_3, d3, space3, altBg)
+        color summaryBg = highCompression ? warningBg : headerBg
+        string gapSummary = na(compressPct3) ? "横盘3根后：暂时算不出距离" :
+             math.abs(space0) < 0.05 ? "当前价格已贴近均线" : "横盘3根后：" + f_gapText(compressPct3)
+        table.cell(panel, 0, COMPRESSION_ROW, gapSummary,
+             text_color = textColor, bgcolor = summaryBg, text_size = size.small, text_halign = text.align_left)
+        table.cell(panel, 0, VERDICT_ROW, f_verdict(),
+             text_color = textColor, bgcolor = summaryBg, text_size = size.small, text_halign = text.align_left)
 
 // 拐点告警严格使用图表 close 序列。压缩告警使用所选计算周期的推演结果。
 bool turnsUp = validTF and close[1] <= close[5] and close > close[4]
 bool turnsDown = validTF and close[1] >= close[5] and close < close[4]
-alertcondition(turnsUp, title = "MA5扣抵由高转低（拐点转强）",
-     message = "{{ticker}}（{{interval}}）MA5扣抵由高转低（拐点转强）")
-alertcondition(turnsDown, title = "MA5扣抵由低转高（拐点转弱）",
-     message = "{{ticker}}（{{interval}}）MA5扣抵由低转高（拐点转弱）")
-alertcondition(highCompression, title = "MA5回归空间高度压缩",
-     message = "{{ticker}}（{{interval}}）MA5回归空间高度压缩")
+alertcondition(turnsUp, title = "MA5拐头向上（即将剔除低价）",
+     message = "{{ticker}}（{{interval}}）MA5拐头向上（即将剔除低价）")
+alertcondition(turnsDown, title = "MA5拐头向下（即将剔除高价）",
+     message = "{{ticker}}（{{interval}}）MA5拐头向下（即将剔除高价）")
+alertcondition(highCompression, title = "MA5快速贴近现价（横盘即可消化）",
+     message = "{{ticker}}（{{interval}}）MA5快速贴近现价（横盘即可消化）")
