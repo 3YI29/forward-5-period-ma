@@ -162,10 +162,10 @@ if barstate.islast
         label.delete(drawingLabels.pop())
 
     if ready and followsChart and showDeductionMarks
-        f_mark(4, ded1, open[4], high[4], low[4], "扣1",
+        f_mark(4, ded1, open[4], high[4], low[4], "1",
              "下根K线将剔除这根收盘价：" + f_price(ded1) + "（高于现价会拉低均线 / 低于现价会拉高均线）")
-        f_mark(3, ded2, open[3], high[3], low[3], "扣2", "2根后将剔除这根收盘价：" + f_price(ded2))
-        f_mark(2, ded3, open[2], high[2], low[2], "扣3", "3根后将剔除这根收盘价：" + f_price(ded3))
+        f_mark(3, ded2, open[3], high[3], low[3], "2", "2根后将剔除这根收盘价：" + f_price(ded2))
+        f_mark(2, ded3, open[2], high[2], low[2], "3", "3根后将剔除这根收盘价：" + f_price(ded3))
         drawingLines.push(line.new(bar_index - 4, ded1, bar_index, ded1, xloc = xloc.bar_index,
              color = color.new(deductionColor, 35), style = line.style_dashed, width = 1))
 
