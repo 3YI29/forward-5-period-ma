@@ -12,6 +12,8 @@ float compressWarnPct = input.float(40.0, "回归空间压缩预警阈值 (%)", 
 string themeMode = input.string("浅色模式", "主题", options = ["浅色模式", "深色模式"], group = DISPLAY)
 bool showCurrentMA5 = input.bool(false, "显示当前 MA5", group = DISPLAY)
 bool showFwdPath = input.bool(true, "显示前瞻 MA5 阶梯", group = DISPLAY)
+int stepWidth = input.int(4, "前瞻阶梯横向步长", minval = 1, maxval = 10, group = DISPLAY,
+     tooltip = "每一步占用的图表 K 线宽度，只改变布局。")
 bool showDeductionMarks = input.bool(true, "显示历史扣抵点和扣1水平线", group = DISPLAY)
 bool showTable = input.bool(true, "显示扣抵推演面板", group = DISPLAY)
 string tablePos = input.string("右上", "面板位置", options = ["右上", "右下", "左上", "左下"], group = DISPLAY)
@@ -120,16 +122,21 @@ f_stepRow(int row, string stepName, float deduction, float ma, float delta, floa
     f_cell(3, row, row == 1 ? "—" : f_slope(delta), bg)
     f_cell(4, row, f_pct(space), bg)
 
-f_mark(int offset, float deduction, string caption) =>
+f_mark(int offset, float deduction, float barOpen, float barHigh, float barLow, string caption) =>
+    float midpoint = (barHigh + barLow) / 2.0
+    bool above = deduction >= midpoint or deduction > barOpen
     drawingLabels.push(label.new(bar_index - offset, deduction, caption, xloc = xloc.bar_index,
-         yloc = yloc.price, style = label.style_label_up, color = deductionBg, textcolor = textColor, size = size.small))
+         yloc = above ? yloc.abovebar : yloc.belowbar,
+         style = above ? label.style_label_down : label.style_label_up,
+         color = deductionBg, textcolor = textColor, size = size.tiny,
+         tooltip = caption + "收盘价: " + f_price(deduction)))
 
 // 每步先横向延伸原值，到目标位置再垂直跳到下一步前瞻值。
-f_stair(int startX, float previousMA, float nextMA) =>
-    drawingLines.push(line.new(startX, previousMA, startX + 1, previousMA,
+f_stair(int startX, int endX, float previousMA, float nextMA) =>
+    drawingLines.push(line.new(startX, previousMA, endX, previousMA,
          xloc = xloc.bar_index, color = pathColor, width = 2))
     if nextMA != previousMA
-        drawingLines.push(line.new(startX + 1, previousMA, startX + 1, nextMA,
+        drawingLines.push(line.new(endX, previousMA, endX, nextMA,
              xloc = xloc.bar_index, color = pathColor, width = 2))
 
 if barstate.isfirst
@@ -145,24 +152,26 @@ if barstate.islast
         label.delete(drawingLabels.pop())
 
     if ready and followsChart and showDeductionMarks
-        f_mark(4, ded1, "扣1")
-        f_mark(3, ded2, "扣2")
-        f_mark(2, ded3, "扣3")
+        f_mark(4, ded1, open[4], high[4], low[4], "扣1")
+        f_mark(3, ded2, open[3], high[3], low[3], "扣2")
+        f_mark(2, ded3, open[2], high[2], low[2], "扣3")
         drawingLines.push(line.new(bar_index - 4, ded1, bar_index, ded1, xloc = xloc.bar_index,
              color = color.new(deductionColor, 35), style = line.style_dashed, width = 1))
-        string effect = ded1 > close ? "高于现价，均线下压" : ded1 < close ? "低于现价，均线上扬" : "等于现价，均线走平"
-        drawingLabels.push(label.new(bar_index, ded1, "下根扣抵价：" + f_price(ded1) + "（" + effect + "）",
-             xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_lower_left,
+        string effect = ded1 > close ? "均线下压" : ded1 < close ? "均线上扬" : "均线走平"
+        drawingLabels.push(label.new(bar_index - 4, ded1, "扣1: " + f_price(ded1) + " (" + effect + ")",
+             xloc = xloc.bar_index, yloc = yloc.price, style = label.style_label_right,
              color = deductionBg, textcolor = textColor, size = size.small,
              tooltip = "扣抵价高于现价时均线下压，低于现价时均线上扬。"))
 
     if ready and showFwdPath
-        f_stair(bar_index, ma5_0, fwdMA5_1)
-        f_stair(bar_index + 1, fwdMA5_1, fwdMA5_2)
-        f_stair(bar_index + 2, fwdMA5_2, fwdMA5_3)
-        string info = "T+1 " + f_price(fwdMA5_1) + " / T+2 " + f_price(fwdMA5_2) +
-             "\nT+3 " + f_price(fwdMA5_3) + " / 压缩 " + f_pct(compressPct3, false)
-        drawingLabels.push(label.new(bar_index + 3, fwdMA5_3, info, xloc = xloc.bar_index, yloc = yloc.price,
+        int x1 = bar_index + stepWidth
+        int x2 = bar_index + stepWidth * 2
+        int x3 = bar_index + stepWidth * 3
+        f_stair(bar_index, x1, ma5_0, fwdMA5_1)
+        f_stair(x1, x2, fwdMA5_1, fwdMA5_2)
+        f_stair(x2, x3, fwdMA5_2, fwdMA5_3)
+        string info = "T+3 前瞻MA5: " + f_price(fwdMA5_3) + "\n3步压缩: " + f_pct(compressPct3, false)
+        drawingLabels.push(label.new(x3 + 1, fwdMA5_3, info, xloc = xloc.bar_index, yloc = yloc.price,
              style = label.style_label_left, color = highCompression ? warningBg : headerBg,
              textcolor = textColor, size = size.small,
              tooltip = "T+1/T+2/T+3 为计算周期步数。价格始终按图表最新价保持不变进行推演。"))
@@ -181,7 +190,9 @@ if barstate.islast
         f_stepRow(2, "T+1", ded1, fwdMA5_1, d1, space1, altBg)
         f_stepRow(3, "T+2", ded2, fwdMA5_2, d2, space2, rowBg)
         f_stepRow(4, "T+3", ded3, fwdMA5_3, d3, space3, altBg)
-        string summary = "3周期空间压缩率  " + f_pct(compressPct3, false) + "\n" + f_verdict()
+        string padding = "　"
+        string summary = padding + "3周期空间压缩率  " + f_pct(compressPct3, false) + padding +
+             "\n" + padding + f_verdict() + padding
         table.cell(panel, 0, SUMMARY_ROW, summary, text_color = textColor,
              bgcolor = highCompression ? warningBg : headerBg, text_size = size.small, text_halign = text.align_left)
 
