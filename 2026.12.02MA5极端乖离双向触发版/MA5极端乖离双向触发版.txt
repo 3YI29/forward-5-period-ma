@@ -1,0 +1,151 @@
+//@version=6
+// MIT License. Copyright (c) 2026 3YI29. See LICENSE.
+indicator("MA5极端乖离双向触发版", shorttitle = "MA5双向触发", overlay = false)
+
+const string PCT = "百分比乖离率 (%)"
+const string ATR = "ATR 波动率倍数"
+const string ROLLING = "滚动历史分位数"
+const string FIXED = "固定阈值"
+const string BIAS_GROUP = "乖离口径与极值定义"
+const string RULE_GROUP = "触发规则"
+const string VIEW_GROUP = "显示与主题"
+
+string biasMode = input.string(PCT, "乖离口径", options = [PCT, ATR], group = BIAS_GROUP)
+bool useAtr = biasMode == ATR
+int atrLen = input.int(14, "ATR 周期", minval = 5, maxval = 50, group = BIAS_GROUP, active = useAtr)
+string threshMode = input.string(ROLLING, "阈值模式", options = [ROLLING, FIXED], group = BIAS_GROUP)
+bool rolling = threshMode == ROLLING
+int rankLookback = input.int(200, "历史分位回溯 K 线", minval = 30, maxval = 500, group = BIAS_GROUP,
+  tooltip = "滚动阈值和实时历史分位均使用此前已收盘的 K 线。固定阈值模式下，本项仍用于实时历史分位。")
+float upperPct = input.float(90.0, "超涨分位 (%)", minval = 55.0, maxval = 99.0, group = BIAS_GROUP, active = rolling)
+float lowerPct = input.float(10.0, "超跌分位 (%)", minval = 1.0, maxval = 45.0, group = BIAS_GROUP, active = rolling)
+float fixedUpper = input.float(3.0, "固定超涨阈值 (%)", group = BIAS_GROUP, active = not rolling and not useAtr)
+float fixedLower = input.float(-3.0, "固定超跌阈值 (%)", group = BIAS_GROUP, active = not rolling and not useAtr)
+float fixedUpperAtr = input.float(2.0, "固定超涨阈值 (ATR 倍)", group = BIAS_GROUP, active = not rolling and useAtr)
+float fixedLowerAtr = input.float(-2.0, "固定超跌阈值 (ATR 倍)", group = BIAS_GROUP, active = not rolling and useAtr)
+
+int cooldownBars = input.int(5, "同向冷却期（根）", minval = 1, maxval = 30, group = RULE_GROUP,
+  tooltip = "设为 5 时，两次同方向触发至少相隔 6 根 K 线。超跌和超涨各自计时。")
+
+string themeMode = input.string("浅色模式", "主题", options = ["浅色模式", "深色模式"], group = VIEW_GROUP)
+bool showEventMarkers = input.bool(true, "显示双向触发三角", group = VIEW_GROUP,
+  tooltip = "绿色是超跌，红色是超涨。空心是盘中提示，实心是收盘确认。")
+bool showIntrabarMarkers = input.bool(true, "显示盘中空心提示", group = VIEW_GROUP, active = showEventMarkers,
+  tooltip = "仅显示实时未收盘柱的暂时信号。盘中离开极值区时提示会消失。")
+bool showTable = input.bool(true, "显示乖离读数与触发次数", group = VIEW_GROUP)
+string tablePos = input.string("右上", "读数表位置", options = ["右上", "右下", "左上", "左下"], group = VIEW_GROUP)
+
+float upperFixed = useAtr ? fixedUpperAtr : fixedUpper
+float lowerFixed = useAtr ? fixedLowerAtr : fixedLower
+if barstate.isfirst
+    if not rolling and lowerFixed >= upperFixed
+        runtime.error("固定超跌阈值必须小于固定超涨阈值。")
+
+float ma5 = ta.sma(close, 5)
+float atrValue = ta.atr(atrLen)
+float divisor = useAtr ? atrValue : ma5
+float bias = not na(divisor) and divisor != 0.0 ? (close - ma5) / divisor * (useAtr ? 1.0 : 100.0) : na
+max_bars_back(bias, 505)
+
+// 分位计算只使用 bias[1] 至 bias[rankLookback]，并等待整个窗口有效。
+bool historyReady = ta.sma(na(bias[1]) ? 0.0 : 1.0, rankLookback) == 1.0
+float upperQuantile = rolling ? ta.percentile_linear_interpolation(bias[1], rankLookback, upperPct) : na
+float lowerQuantile = rolling ? ta.percentile_linear_interpolation(bias[1], rankLookback, lowerPct) : na
+float upperBand = rolling ? (historyReady ? upperQuantile : na) : upperFixed
+float lowerBand = rolling ? (historyReady ? lowerQuantile : na) : lowerFixed
+bool inLower = not na(bias) and not na(lowerBand) and bias <= lowerBand
+bool inUpper = not na(bias) and not na(upperBand) and bias >= upperBand
+
+bool dark = themeMode == "深色模式"
+color lowerColor = dark ? #55D6A2 : #087A54
+color upperColor = dark ? #FF818D : #B92F41
+color guideColor = dark ? #788499 : #949CA8
+color biasColor = dark ? #A9C6FF : #214C90
+color tableBg = dark ? #16202D : #FFFFFF
+color headerBg = dark ? #263346 : #EFF3F8
+color bodyText = dark ? #ECF1F8 : #253142
+color borderColor = dark ? #495A71 : #C5CEDA
+
+canTrigger(int lastTrigger) =>
+    na(lastTrigger) or bar_index - lastTrigger > cooldownBars
+
+var int lastLowerTrigger = na
+var int lastUpperTrigger = na
+var int lowerCount = 0
+var int upperCount = 0
+bool validPrice = not na(close) and close != 0.0
+bool lowerCandidate = validPrice and inLower and canTrigger(lastLowerTrigger)
+bool upperCandidate = validPrice and inUpper and canTrigger(lastUpperTrigger)
+bool lowerTriggered = barstate.isconfirmed and lowerCandidate
+bool upperTriggered = barstate.isconfirmed and upperCandidate
+bool preview = showEventMarkers and showIntrabarMarkers and barstate.isrealtime and not barstate.isconfirmed
+
+if lowerTriggered
+    lastLowerTrigger := bar_index
+    lowerCount += 1
+if upperTriggered
+    lastUpperTrigger := bar_index
+    upperCount += 1
+
+hline(0.0, "零轴", color = guideColor, linestyle = hline.style_dashed)
+plot(bias, "MA5 乖离", color = biasColor, linewidth = 2)
+plot(upperBand, "超涨阈值", color = upperColor)
+plot(lowerBand, "超跌阈值", color = lowerColor)
+bgcolor(inLower and inUpper ? color.new(guideColor, 91) : inLower ? color.new(lowerColor, 89) : inUpper ? color.new(upperColor, 89) : na,
+  title = "极端区背景")
+
+plotchar(preview and lowerCandidate ? bias : na, "极端超跌盘中提示", "△", location.absolute, color.new(lowerColor, 40), size = size.small, display = display.pane)
+plotchar(preview and upperCandidate ? bias : na, "极端超涨盘中提示", "▽", location.absolute, color.new(upperColor, 40), size = size.small, display = display.pane)
+plotchar(showEventMarkers and lowerTriggered ? bias : na, "极端超跌收盘触发", "▲", location.absolute, lowerColor, size = size.small, display = display.pane)
+plotchar(showEventMarkers and upperTriggered ? bias : na, "极端超涨收盘触发", "▼", location.absolute, upperColor, size = size.small, display = display.pane)
+
+alertcondition(inLower, "进入极端超跌区", "{{ticker}}（{{interval}}）位于极端超跌区。")
+alertcondition(inUpper, "进入极端超涨区", "{{ticker}}（{{interval}}）位于极端超涨区。")
+alertcondition(lowerTriggered, "极端超跌收盘触发（含冷却）", "{{ticker}}（{{interval}}）收盘确认极端超跌。")
+alertcondition(upperTriggered, "极端超涨收盘触发（含冷却）", "{{ticker}}（{{interval}}）收盘确认极端超涨。")
+ 
+historyRank(float current, bool ready) =>
+    float rank = na
+    if ready and not na(current)
+        int below = 0
+        int tied = 0
+        for offsetBars = 1 to rankLookback
+            float previous = bias[offsetBars]
+            below += previous < current ? 1 : 0
+            tied += previous == current ? 1 : 0
+        rank := 100.0 * (below + 0.5 * tied) / rankLookback
+    rank
+
+float liveHistoryRank = historyRank(bias, showTable and barstate.islast and historyReady)
+
+string panelPosition = switch tablePos
+    "右下" => position.bottom_right
+    "左上" => position.top_left
+    "左下" => position.bottom_left
+    => position.top_right
+
+readoutRow(table target, int row, string labelText, string value, color foreground, color background) =>
+    table.cell(target, 0, row, labelText, text_color = bodyText, bgcolor = background, text_halign = text.align_left, text_size = size.small)
+    table.cell(target, 1, row, value, text_color = foreground, bgcolor = background, text_halign = text.align_right, text_size = size.small)
+
+metricText(float value, string suffix) =>
+    na(value) ? "—" : str.tostring(value, "0.00") + suffix
+
+var table panel = table.new(panelPosition, 2, 7, bgcolor = tableBg, frame_color = borderColor, frame_width = 1)
+if barstate.islast and showTable
+    float biasPct = not na(ma5) and ma5 != 0.0 ? (close - ma5) / ma5 * 100.0 : na
+    string distance = metricText(biasPct, "%")
+    if useAtr and not na(bias)
+        distance += " / " + metricText(bias, " ATR")
+    string units = useAtr ? " ATR" : "%"
+    string rankText = na(liveHistoryRank) ? "待积累" : str.tostring(liveHistoryRank, "0.0") + "%"
+    string state = na(bias) or na(lowerBand) or na(upperBand) ? "等待有效数据" :
+      inLower and inUpper ? "上下阈值重合" : inLower ? "极端超跌区" : inUpper ? "极端超涨区" : "常规震荡区"
+    color stateColor = inLower and not inUpper ? lowerColor : inUpper and not inLower ? upperColor : bodyText
+    readoutRow(panel, 0, "当前 MA5 乖离", distance, stateColor, headerBg)
+    readoutRow(panel, 1, "MA5", na(ma5) ? "—" : str.tostring(ma5, format.mintick), bodyText, tableBg)
+    readoutRow(panel, 2, "超涨门槛", metricText(upperBand, units), upperColor, tableBg)
+    readoutRow(panel, 3, "超跌门槛", metricText(lowerBand, units), lowerColor, tableBg)
+    readoutRow(panel, 4, "历史分位 / 状态", rankText + " / " + state, stateColor, tableBg)
+    readoutRow(panel, 5, "历史超跌触发", str.tostring(lowerCount) + " 次", lowerColor, tableBg)
+    readoutRow(panel, 6, "历史超涨触发", str.tostring(upperCount) + " 次", upperColor, tableBg)
